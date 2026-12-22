@@ -15,8 +15,7 @@
 # * The integration is mounted read-only: Home Assistant only reads it, and this
 #   keeps bytecode caches out of the repository.
 # * Change `stable` to `beta` (or an exact tag such as `2026.9.4`) to test a
-#   different Home Assistant release. This integration is tested against the
-#   current stable and the current beta.
+#   different Home Assistant release.
 
 services:
   homeassistant:

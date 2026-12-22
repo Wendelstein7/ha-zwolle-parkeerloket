@@ -14,8 +14,9 @@ uv pip install --python .venv/bin/python -r requirements_dev.txt
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 ```
 
-The integration is tested against the current stable Home Assistant release and the current
-beta, and CI runs both.
+CI tests the integration against the newest Home Assistant release that
+`pytest-homeassistant-custom-component` supports, and against the minimum release declared in
+`hacs.json`. When raising the pins, change the version in the constraints URL along with them.
 
 ## Trying it in a clean Home Assistant
 

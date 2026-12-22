@@ -7,7 +7,7 @@ imported, parsed and tested on its own.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -137,6 +137,11 @@ class Reservation:
             units=_as_int(payload.get("Units")),
             permit_media_code=payload.get("PermitMediaCode"),
         )
+
+    @property
+    def duration_minutes(self) -> int:
+        """Return how long this reservation lasts, in whole minutes."""
+        return round((self.valid_until - self.valid_from).total_seconds() / 60)
 
     def covers(self, moment: datetime) -> bool:
         """Return whether this reservation is active at ``moment``.
@@ -280,6 +285,40 @@ class PermitMedia:
             None,
         )
 
+    def next_change(self, moment: datetime, margin: timedelta) -> datetime | None:
+        """Return when these reservations next mean something else, if ever.
+
+        That is when one starts or ends, and when one comes within ``margin`` of its
+        end, from which moment it can no longer be shortened by that much.
+        """
+        return min(
+            (
+                boundary
+                for reservation in self.reservations
+                for boundary in (
+                    reservation.valid_from,
+                    reservation.valid_until - margin,
+                    reservation.valid_until,
+                )
+                if boundary > moment
+            ),
+            default=None,
+        )
+
+    def new_reservation_for_plate(
+        self, plate: str, known_ids: Collection[int]
+    ) -> Reservation | None:
+        """Return the reservation for ``plate`` that is not among ``known_ids``."""
+        return next(
+            (
+                reservation
+                for reservation in self.reservations
+                if reservation.reservation_id not in known_ids
+                and _plate_matches(reservation, plate)
+            ),
+            None,
+        )
+
     def prolong_is_restricted(self, reservation: Reservation) -> bool:
         """Return whether the portal refuses to extend this reservation.
 
@@ -307,13 +346,15 @@ class PermitMedia:
 
         Positive values extend and negative values shorten. Extending is limited
         by the bookable window and by the portal's prolong restrictions; shortening
-        may never move the end into the past, which is the same rule the portal's
+        may never move the end before the start or into the past, which is the same rule the portal's
         own web app applies before offering its minus control.
         """
         if minutes == 0:
             return False
         if minutes < 0:
-            return reservation.valid_until + timedelta(minutes=minutes) > moment
+            # A session booked for later may not end before it starts either.
+            earliest = max(moment, reservation.valid_from)
+            return reservation.valid_until + timedelta(minutes=minutes) > earliest
         if self.prolong_is_restricted(reservation):
             return False
         room = self.extension_room(reservation)

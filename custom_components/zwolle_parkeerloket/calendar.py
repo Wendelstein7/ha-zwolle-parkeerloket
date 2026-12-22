@@ -70,6 +70,8 @@ class ZwolleParkeerloketCalendar(ZwolleParkeerloketEntity, CalendarEntity):
     """The account's reservations, as calendar events."""
 
     _attr_icon = "mdi:car"
+    # The current event's title is a licence plate: keep it out of the history.
+    _unrecorded_attributes = frozenset({"message"})
     _attr_supported_features = (
         CalendarEntityFeature.DELETE_EVENT | CalendarEntityFeature.UPDATE_EVENT
     )
@@ -141,7 +143,7 @@ class ZwolleParkeerloketCalendar(ZwolleParkeerloketEntity, CalendarEntity):
                 translation_domain=DOMAIN,
                 translation_key="calendar_start_is_fixed",
                 translation_placeholders={
-                    "start": reservation.valid_from.astimezone().strftime("%H:%M"),
+                    "start": dt_util.as_local(reservation.valid_from).strftime("%H:%M"),
                 },
             )
 

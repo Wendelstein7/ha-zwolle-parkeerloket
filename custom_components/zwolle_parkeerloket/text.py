@@ -1,10 +1,10 @@
 """The licence plate field for the Zwolle Parkeerloket integration.
 
 This entity is both an input and a mirror. Typing into it sets the plate the book
-button will use. Whenever the portal's own plate **changes** — a booking appears,
-or a different one shows up — the field snaps to that value, so it always reflects
-what is actually booked after an action. A draft you typed in between is left
-alone, which means it survives polls and restarts.
+button will use. Whenever a **new booking** becomes the one the entities follow, the
+field snaps to its plate, so it reflects what is actually booked after an action. A
+draft you typed is otherwise left alone, which means it survives polls, restarts and
+other cars leaving.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .const import DOMAIN, MAX_PLATE_INPUT_LENGTH
 from .coordinator import ZwolleParkeerloketConfigEntry, ZwolleParkeerloketCoordinator
 from .entity import ZwolleParkeerloketEntity
-from .models import normalise_plate
+from .models import Reservation, normalise_plate
 
 
 async def async_setup_entry(
@@ -43,9 +43,9 @@ class ZwolleParkeerloketPlateText(ZwolleParkeerloketEntity, RestoreText):
         """Create the licence plate field."""
         super().__init__(coordinator, "plate_draft")
         self._value: str | None = None
-        # The last plate the portal reported, so a change can be told from a poll
-        # that simply repeated itself.
-        self._last_remote_plate: str | None = None
+        # The bookings already seen, so a new one can be told from a known one that
+        # merely became the one to follow because another car left.
+        self._known: frozenset[tuple[int, str | None]] = frozenset()
 
     @property
     def native_value(self) -> str | None:
@@ -88,21 +88,35 @@ class ZwolleParkeerloketPlateText(ZwolleParkeerloketEntity, RestoreText):
             self._value = self._remote_plate
         self.coordinator.async_set_plate_draft(self._value)
 
-        # Treat the current state as the baseline: only a later *change* mirrors.
-        self._last_remote_plate = self._remote_plate
+        # Treat the current state as the baseline: only a later booking mirrors.
+        self._known = self._listed
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        """Mirror the portal's plate when it changes, keeping any draft."""
+        """Mirror the plate of a new booking, keeping any draft otherwise."""
+        followed = self.coordinator.primary_reservation
+        is_new = followed is not None and self._identify(followed) not in self._known
+        # Taken stock of first, because setting the value updates the listeners, and
+        # this entity is one of them.
+        self._known = self._listed
         remote = self._remote_plate
-        if remote is not None and remote != self._last_remote_plate:
+        if is_new and remote is not None:
             self._set_value(remote)
-            self._last_remote_plate = remote
-        elif remote is None:
-            # The booking ended. Keep the plate so it can be booked again easily,
-            # but forget it as a baseline so a later booking mirrors again.
-            self._last_remote_plate = None
         super()._handle_coordinator_update()
+
+    @staticmethod
+    def _identify(reservation: Reservation) -> tuple[int, str | None]:
+        """Return what makes a booking the same one as before."""
+        plate = reservation.license_plate
+        return (reservation.reservation_id, plate.value if plate else None)
+
+    @property
+    def _listed(self) -> frozenset[tuple[int, str | None]]:
+        """Return the identity of every booking the portal lists."""
+        return frozenset(
+            self._identify(reservation)
+            for reservation in self.coordinator.data.media.reservations
+        )
 
     @property
     def _remote_plate(self) -> str | None:

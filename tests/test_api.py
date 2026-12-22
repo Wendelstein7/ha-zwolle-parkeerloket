@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import aiohttp
 import pytest
@@ -25,6 +26,7 @@ from custom_components.zwolle_parkeerloket.api import (
     CannotConnect,
     DVSPortalClient,
     InvalidAuth,
+    OutcomeUnknown,
 )
 
 from .fake_portal import HTML_ERROR, FakePortal, json_response_factory, response_factory
@@ -386,3 +388,58 @@ async def test_write_against_a_dead_session_fails(
         await client.async_create_reservation(MELDNUMMER, "AA11BB")
 
     assert fake_portal.login_calls == 2
+
+
+@pytest.mark.parametrize("status", [500, 502, 504])
+async def test_a_change_that_failed_halfway_is_not_sent_again(
+    client: DVSPortalClient, fake_portal: FakePortal, status: int
+) -> None:
+    """The portal applied the change but the answer got lost: never charge twice."""
+    reservation = fake_portal.media["ActiveReservations"][0]
+    reservation["ValidUntil"] = "2126-10-05T08:30:00Z"
+    fake_portal.update_answer_override = response_factory(
+        status, "text/html", HTML_ERROR
+    )
+    await client.async_login()
+
+    with pytest.raises(OutcomeUnknown):
+        await client.async_update_reservation(MELDNUMMER, 555001, 30)
+
+    assert len(fake_portal.writes_to(fake_portal.update_path)) == 1
+    assert reservation["ValidUntil"] == "2126-10-05T09:00:00Z"
+    assert fake_portal.login_calls == 1
+
+
+async def test_a_change_without_a_usable_answer_has_an_unknown_outcome(
+    client: DVSPortalClient, fake_portal: FakePortal
+) -> None:
+    """An HTML page with HTTP 200 does not say whether the change was applied."""
+    fake_portal.media["ActiveReservations"][0]["ValidUntil"] = "2126-10-05T08:30:00Z"
+    fake_portal.update_answer_override = response_factory(200, "text/html", HTML_ERROR)
+    await client.async_login()
+
+    with pytest.raises(OutcomeUnknown):
+        await client.async_update_reservation(MELDNUMMER, 555001, 30)
+
+
+async def test_a_change_that_was_never_sent_has_a_known_outcome() -> None:
+    """Without a connection the change certainly was not applied."""
+    async with client_at("http://127.0.0.1:1/DVSPortal") as offline:
+        with pytest.raises(CannotConnect) as err:
+            await offline.async_update_reservation(MELDNUMMER, 555001, 30)
+
+    assert not isinstance(err.value, OutcomeUnknown)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{"ErrorMessage": "Tijdelijke storing", "Result": 99, "LoginStatus": 0}, {}],
+)
+async def test_a_portal_fault_at_login_does_not_blame_the_credentials(
+    client: DVSPortalClient, fake_portal: FakePortal, answer: dict[str, Any]
+) -> None:
+    """A new Pincode would not help, so it must not be asked for."""
+    fake_portal.login_rejection = answer
+
+    with pytest.raises(ApiError):
+        await client.async_login()

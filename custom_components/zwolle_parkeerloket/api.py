@@ -50,6 +50,14 @@ class CannotConnect(DVSPortalError):
     """Raised when the portal cannot be reached, or answers unusably."""
 
 
+class OutcomeUnknown(CannotConnect):
+    """Raised when a change was sent, but the portal never confirmed it.
+
+    The change may or may not have been applied, so it must not be sent again
+    without looking first: a second "add 30 minutes" would charge twice.
+    """
+
+
 class InvalidAuth(DVSPortalError):
     """Raised when the portal rejects the credentials."""
 
@@ -63,16 +71,39 @@ class ApiError(DVSPortalError):
         self.result = result
 
 
+class _StaleSession(CannotConnect):
+    """Raised internally when the portal session is missing or expired."""
+
+    def __init__(self, path: str, status: int) -> None:
+        """Store the status, since a 401 is certain and a 500 is not."""
+        super().__init__(f"the portal session for {path} is not valid")
+        self.status = status
+
+
 def _session_is_stale(status: int, content_type: str) -> bool:
     """Return whether a response means the portal session is missing or expired.
 
     The portal answers a stale session on ``login/getbase`` with **HTTP 500 and an
-    HTML body** rather than a 401, so a 5xx that is not JSON has to be treated as
-    "log in again". This was verified against the live portal.
+    HTML body** rather than a 401, so exactly that has to be treated as "log in
+    again". This was verified against the live portal. Other server errors, such
+    as a gateway timeout, say nothing about the session.
     """
     if status == 401:
         return True
-    return status >= 500 and "json" not in content_type.lower()
+    return status == 500 and "json" not in content_type.lower()
+
+
+def _is_credential_rejection(data: dict[str, Any]) -> bool:
+    """Return whether a login response without permits blames the credentials.
+
+    A rejected login carries a non-zero ``LoginStatus``. A response that carries
+    ``LoginStatus`` 0 next to an error code, or nothing recognisable at all, is a
+    fault of the portal: asking for a new Pincode would not help. When in doubt
+    the credentials are blamed, so a wrong Pincode is never retried forever.
+    """
+    if data.get("LoginStatus") == 0 and data.get("Result"):
+        return False
+    return "LoginStatus" in data or bool(data.get("ErrorMessage"))
 
 
 def _raise_for_error_message(data: dict[str, Any]) -> None:
@@ -115,7 +146,7 @@ class DVSPortalClient:
         Raises:
             InvalidAuth: the Meldnummer/Pincode combination was rejected.
             CannotConnect: the portal could not be reached.
-            ApiError: the portal answered with an unexpected payload.
+            ApiError: the portal reported a fault, or an unexpected payload.
         """
         data = await self._async_post(
             "login",
@@ -129,15 +160,20 @@ class DVSPortalClient:
                 "zipCode": None,
                 "permitMediaTypeID": self._permit_media_type_id,
             },
-            allow_reauth=False,
         )
 
         # A successful login carries the account state; a rejected one carries an
         # ErrorMessage instead, still with HTTP 200.
         if "Permits" not in data:
-            raise InvalidAuth(
-                str(data.get("ErrorMessage") or "the portal rejected the credentials")
-            )
+            if _is_credential_rejection(data):
+                raise InvalidAuth(
+                    str(
+                        data.get("ErrorMessage")
+                        or "the portal rejected the credentials"
+                    )
+                )
+            _raise_for_error_message(data)
+            raise ApiError("the portal returned an unexpected login response")
 
         self._logged_in = True
         return Account.from_json(data)
@@ -152,7 +188,12 @@ class DVSPortalClient:
             CannotConnect: the portal could not be reached, or stayed unusable.
             ApiError: the portal reported an error.
         """
-        data = await self._async_post("login/getbase", None, allow_reauth=True)
+        try:
+            data = await self._async_post("login/getbase", None)
+        except _StaleSession:
+            _LOGGER.debug("Session expired while reading, logging in again")
+            await self.async_login()
+            data = await self._async_post("login/getbase", None)
         _raise_for_error_message(data)
         return Account.from_json(data)
 
@@ -240,24 +281,66 @@ class DVSPortalClient:
 
         The portal answers a rejected change with HTTP 200 and an ``ErrorMessage``
         body, so a bare status check would report failures as successes.
+
+        A change is only ever sent again when the first attempt certainly did
+        nothing, which is when the session turns out to have expired.
+
+        Raises:
+            OutcomeUnknown: the change was sent, but never confirmed.
         """
-        data = await self._async_post(path, payload, allow_reauth=True)
+        try:
+            data = await self._async_post(path, payload, is_write=True)
+        except _StaleSession as err:
+            if err.status != 401 and await self._async_session_is_alive():
+                # The session was fine, so the portal failed on the change itself
+                # and may have done so after applying it.
+                raise OutcomeUnknown(
+                    f"the portal failed while handling {path}"
+                ) from err
+            _LOGGER.debug("Session expired before %s, logging in again", path)
+            await self.async_login()
+            try:
+                data = await self._async_post(path, payload, is_write=True)
+            except _StaleSession as retry_err:
+                raise OutcomeUnknown(
+                    f"the portal failed while handling {path}"
+                ) from retry_err
         _raise_for_error_message(data)
         return data
+
+    async def _async_session_is_alive(self) -> bool:
+        """Return whether the portal still accepts the current session.
+
+        An expired session and a crash look the same on a write, HTTP 500 with an
+        HTML body, so the harmless read endpoint is asked to tell them apart. When
+        it cannot be reached either, the session gets the benefit of the doubt: that
+        leads to reporting an unknown outcome instead of repeating the change.
+        """
+        try:
+            await self._async_post("login/getbase", None)
+        except _StaleSession:
+            return False
+        except DVSPortalError:
+            return True
+        return True
 
     async def _async_post(
         self,
         path: str,
         payload: dict[str, Any] | None,
         *,
-        allow_reauth: bool,
+        is_write: bool = False,
     ) -> dict[str, Any]:
-        """POST to the portal and decode the JSON body.
+        """POST to the portal once and decode the JSON body.
 
-        When ``allow_reauth`` is set, a stale session results in one fresh login
-        followed by exactly one retry, so an expired session can never turn into a
-        retry loop.
+        With ``is_write``, a failure that leaves open whether the portal applied
+        the change is raised as :class:`OutcomeUnknown`.
+
+        Raises:
+            _StaleSession: the session is missing or expired. Callers log in and
+                retry at most once, so this can never turn into a retry loop.
         """
+        unanswered = OutcomeUnknown if is_write else CannotConnect
         url = f"{self._base_url}/api/{path}"
         try:
             async with asyncio.timeout(API_TIMEOUT_SECONDS):
@@ -267,21 +350,19 @@ class DVSPortalClient:
                     status = response.status
                     content_type = response.headers.get("Content-Type", "")
                     body = await response.text()
+        except (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError) as err:
+            # No connection was made, so nothing was sent either.
+            raise CannotConnect(f"could not connect to call {path}: {err}") from err
         except TimeoutError as err:
-            raise CannotConnect(f"timeout while calling {path}") from err
+            raise unanswered(f"timeout while calling {path}") from err
         except aiohttp.ClientError as err:
-            raise CannotConnect(
-                f"connection error while calling {path}: {err}"
-            ) from err
+            raise unanswered(f"connection error while calling {path}: {err}") from err
 
         if _session_is_stale(status, content_type):
-            if allow_reauth:
-                _LOGGER.debug(
-                    "Session expired while calling %s, logging in again", path
-                )
-                await self.async_login()
-                return await self._async_post(path, payload, allow_reauth=False)
-            raise CannotConnect(f"the portal session for {path} is not valid")
+            raise _StaleSession(path, status)
+
+        if status >= 500:
+            raise unanswered(f"the portal returned HTTP {status} for {path}")
 
         if status >= 400:
             raise ApiError(f"the portal returned HTTP {status} for {path}")
@@ -289,12 +370,14 @@ class DVSPortalClient:
         try:
             data = json.loads(body)
         except ValueError as err:
-            raise ApiError(
+            unusable = OutcomeUnknown if is_write else ApiError
+            raise unusable(
                 f"the portal returned a non-JSON response for {path}"
             ) from err
 
         if not isinstance(data, dict):
-            raise ApiError(f"the portal returned an unexpected response for {path}")
+            unusable = OutcomeUnknown if is_write else ApiError
+            raise unusable(f"the portal returned an unexpected response for {path}")
 
         return data
 
@@ -328,4 +411,5 @@ __all__ = [
     "DVSPortalClient",
     "DVSPortalError",
     "InvalidAuth",
+    "OutcomeUnknown",
 ]

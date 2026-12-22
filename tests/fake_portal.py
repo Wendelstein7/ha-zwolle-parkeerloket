@@ -91,6 +91,8 @@ class FakePortal:
         self.create_rejection: dict[str, Any] | None = None
         self.update_rejection: dict[str, Any] | None = None
         self.end_rejection: dict[str, Any] | None = None
+        # Set to a response factory to apply an update, yet answer it with this.
+        self.update_answer_override: Callable[[], web.Response] | None = None
 
         self.login_calls = 0
         self.getbase_calls = 0
@@ -221,6 +223,8 @@ class FakePortal:
         self.media["Balance"] += 0 if minutes >= 0 else abs(minutes)
         if minutes > 0:
             self.media["Balance"] -= minutes
+        if self.update_answer_override is not None:
+            return self.update_answer_override()
         return web.json_response(self.permit_response())
 
     async def _handle_end(self, request: web.Request) -> web.Response:

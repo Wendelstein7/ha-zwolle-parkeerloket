@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
+from unittest.mock import Mock
 
+import aiohttp
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
@@ -106,14 +110,19 @@ def _is_unavailable(hass: HomeAssistant, platform: str, key: str) -> bool:
 
 
 async def _call(
-    hass: HomeAssistant, service: str, data: dict[str, Any] | None = None
-) -> None:
+    hass: HomeAssistant,
+    service: str,
+    data: dict[str, Any] | None = None,
+    *,
+    return_response: bool = False,
+) -> Any:
     """Call one of our actions, targeting the test account's device."""
-    await hass.services.async_call(
+    return await hass.services.async_call(
         DOMAIN,
         service,
         {**(data or {}), "device_id": _device_id(hass)},
         blocking=True,
+        return_response=return_response,
     )
 
 
@@ -610,7 +619,9 @@ async def test_a_connection_failure_is_not_reported_as_a_rejection(
 ) -> None:
     """A network problem is a failure, not something the user did wrong."""
     _register_reads(aioclient_mock, build_account_payload(reservation=BOOKING))
-    aioclient_mock.post(UPDATE_URL, exc=TimeoutError)
+    aioclient_mock.post(
+        UPDATE_URL, exc=aiohttp.ClientConnectorError(Mock(), OSError("refused"))
+    )
     await _setup(hass, account_entry, freezer, DURING)
 
     with pytest.raises(HomeAssistantError) as err:
@@ -912,3 +923,325 @@ async def test_plate_field_restores_a_draft_across_a_reload(
     await hass.async_block_till_done()
 
     assert _state(hass, "text", "plate_draft") == "JJ77KK"
+
+
+async def test_plate_field_keeps_a_draft_when_another_car_leaves(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    freezer: Any,
+) -> None:
+    """The next car to follow was known already, so it is no reason to mirror it."""
+    other = reservation_payload(
+        reservation_id=555002,
+        plate="CC22DD",
+        valid_from=BOOKING[0],
+        valid_until="2026-10-05T12:00:00Z",
+    )
+    _register_reads(
+        aioclient_mock,
+        build_account_payload(reservation=BOOKING, also_reserved=[other]),
+    )
+    await _setup(hass, account_entry, freezer, DURING)
+    await _set_plate(hass, "EE33FF")
+
+    freezer.move_to("2026-10-05T08:40:00+00:00")
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    assert _state(hass, "sensor", "plate") == "CC22DD"
+    assert _state(hass, "text", "plate_draft") == "EE33FF"
+
+
+# --- a duration for a new booking -------------------------------------------
+
+
+def _booked(until: str) -> dict[str, Any]:
+    """Return the account after booking ``AA11BB`` at ``IDLE``, ending at ``until``."""
+    return build_account_payload(reservation=("2026-10-05T10:00:00Z", until))
+
+
+@pytest.mark.parametrize(
+    ("minutes", "difference", "end"),
+    [
+        (120, 60, "2026-10-05T12:00:00Z"),
+        (20, -40, "2026-10-05T10:20:00Z"),
+    ],
+)
+async def test_start_booking_for_a_duration(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    freezer: Any,
+    minutes: int,
+    difference: int,
+    end: str,
+) -> None:
+    """The portal books its default of an hour, which is then corrected."""
+    await hass.config.async_set_time_zone("Europe/Amsterdam")
+    _register_reads(aioclient_mock, build_account_payload())
+    aioclient_mock.post(
+        CREATE_URL, json=as_write_response(_booked("2026-10-05T11:00:00Z"))
+    )
+    aioclient_mock.post(UPDATE_URL, json=as_write_response(_booked(end)))
+    await _setup(hass, account_entry, freezer, IDLE)
+
+    response = await _call(
+        hass,
+        SERVICE_START_BOOKING,
+        {"license_plate": "AA11BB", "minutes": minutes},
+        return_response=True,
+    )
+
+    assert _calls(aioclient_mock, CREATE_URL) == 1
+    (update,) = _requests(aioclient_mock, UPDATE_URL)
+    assert update["Minutes"] == difference
+    (booking,) = response["bookings"]
+    assert booking == {
+        "reservation_id": 555001,
+        "license_plate": "AA11BB",
+        "start": "2026-10-05T12:00:00+02:00",
+        "end": "2026-10-05T14:00:00+02:00"
+        if minutes == 120
+        else "2026-10-05T12:20:00+02:00",
+        "balance": 7140,
+    }
+
+
+async def test_the_default_duration_needs_no_second_request(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    freezer: Any,
+) -> None:
+    """Asking for what the portal books anyway changes nothing afterwards."""
+    _register_reads(aioclient_mock, build_account_payload())
+    aioclient_mock.post(
+        CREATE_URL, json=as_write_response(_booked("2026-10-05T11:00:00Z"))
+    )
+    await _setup(hass, account_entry, freezer, IDLE)
+
+    await _call(hass, SERVICE_START_BOOKING, {"license_plate": "AA11BB", "minutes": 60})
+
+    assert _calls(aioclient_mock, UPDATE_URL) == 0
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"json": {"ErrorMessage": "Onvoldoende saldo", "Result": 99}},
+        {"exc": TimeoutError},
+    ],
+)
+async def test_a_booking_without_its_duration_is_reported_as_booked(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    freezer: Any,
+    failure: dict[str, Any],
+) -> None:
+    """When only the second step fails, the user must know the car is booked."""
+    _register_reads(aioclient_mock, build_account_payload())
+    aioclient_mock.post(
+        CREATE_URL, json=as_write_response(_booked("2026-10-05T11:00:00Z"))
+    )
+    aioclient_mock.post(UPDATE_URL, **failure)
+    await _setup(hass, account_entry, freezer, IDLE)
+
+    with pytest.raises(HomeAssistantError) as err:
+        await _call(
+            hass, SERVICE_START_BOOKING, {"license_plate": "AA11BB", "minutes": 120}
+        )
+
+    assert err.value.translation_key == "booked_without_duration"
+    assert _calls(aioclient_mock, CREATE_URL) == 1
+
+
+async def test_a_duration_beyond_the_window_books_nothing(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    freezer: Any,
+) -> None:
+    """What can be known up front is refused before anything is booked."""
+    _register_reads(
+        aioclient_mock, build_account_payload(horizon="2026-10-05T11:30:00Z")
+    )
+    await _setup(hass, account_entry, freezer, IDLE)
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(
+            hass, SERVICE_START_BOOKING, {"license_plate": "AA11BB", "minutes": 120}
+        )
+
+    assert err.value.translation_key == "beyond_bookable_window"
+    assert _calls(aioclient_mock, CREATE_URL) == 0
+
+
+async def test_stop_and_change_return_the_booking(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    freezer: Any,
+) -> None:
+    """The other actions answer with the booking and the balance too."""
+    _register_reads(aioclient_mock, build_account_payload(reservation=LONG_BOOKING))
+    aioclient_mock.post(
+        UPDATE_URL,
+        json=as_write_response(
+            build_account_payload(
+                reservation=(LONG_BOOKING[0], "2026-10-05T09:30:00Z"), balance=7110
+            )
+        ),
+    )
+    aioclient_mock.post(
+        END_URL, json=as_write_response(build_account_payload(balance=7190))
+    )
+    await hass.config.async_set_time_zone("UTC")
+    await _setup(hass, account_entry, freezer, DURING)
+
+    changed = await _call(
+        hass,
+        SERVICE_CHANGE_BOOKING_TIME,
+        {"license_plate": "AA11BB", "minutes": 30},
+        return_response=True,
+    )
+    stopped = await _call(
+        hass, SERVICE_STOP_BOOKING, {"license_plate": "AA11BB"}, return_response=True
+    )
+
+    assert changed["bookings"][0]["end"] == "2026-10-05T09:30:00+00:00"
+    assert changed["bookings"][0]["balance"] == 7110
+    assert stopped["bookings"][0]["license_plate"] == "AA11BB"
+    assert stopped["bookings"][0]["balance"] == 7190
+
+
+# --- when things go wrong halfway -------------------------------------------
+
+
+async def test_an_unconfirmed_change_is_not_reported_as_refused(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    freezer: Any,
+) -> None:
+    """After a timeout nobody knows, so the account is read again to find out."""
+    _register_reads(aioclient_mock, build_account_payload(reservation=LONG_BOOKING))
+    aioclient_mock.post(UPDATE_URL, exc=TimeoutError)
+    await _setup(hass, account_entry, freezer, DURING)
+    reads = _calls(aioclient_mock, GETBASE_URL)
+
+    with pytest.raises(HomeAssistantError) as err:
+        await _call(
+            hass,
+            SERVICE_CHANGE_BOOKING_TIME,
+            {"license_plate": "AA11BB", "minutes": 30},
+        )
+    await hass.async_block_till_done()
+
+    assert err.value.translation_key == "outcome_unknown"
+    assert _calls(aioclient_mock, UPDATE_URL) == 1
+    assert _calls(aioclient_mock, GETBASE_URL) == reads + 1
+
+
+async def test_a_rejected_login_during_an_action_starts_reauthentication(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    freezer: Any,
+) -> None:
+    """The user is asked for the Pincode right away, not at the next poll."""
+    _register_reads(aioclient_mock, build_account_payload(reservation=LONG_BOOKING))
+    await _setup(hass, account_entry, freezer, DURING)
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(UPDATE_URL, status=401)
+    aioclient_mock.post(LOGIN_URL, json=load_fixture("login_rejected.json"))
+
+    with pytest.raises(HomeAssistantError) as err:
+        await _call(
+            hass,
+            SERVICE_CHANGE_BOOKING_TIME,
+            {"license_plate": "AA11BB", "minutes": 30},
+        )
+    await hass.async_block_till_done()
+
+    assert err.value.translation_key == "invalid_auth_write"
+    (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert flow["context"]["source"] == "reauth"
+
+
+async def test_an_action_on_an_unloaded_account_is_explained(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    freezer: Any,
+) -> None:
+    """An account that is not loaded has nothing to act on."""
+    _register_reads(aioclient_mock, build_account_payload(reservation=BOOKING))
+    await _setup(hass, account_entry, freezer, DURING)
+    assert await hass.config_entries.async_unload(account_entry.entry_id)
+    assert account_entry.state is ConfigEntryState.NOT_LOADED
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, SERVICE_STOP_BOOKING, {"license_plate": "AA11BB"})
+
+    assert err.value.translation_key == "account_not_loaded"
+
+
+async def test_a_poll_that_was_under_way_does_not_undo_an_action(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    freezer: Any,
+) -> None:
+    """A poll answered before the change must not bring the booking back."""
+    _register_reads(aioclient_mock, build_account_payload(reservation=LONG_BOOKING))
+    _register_writes(aioclient_mock, build_account_payload())
+    await _setup(hass, account_entry, freezer, DURING)
+    coordinator = account_entry.runtime_data
+    read = coordinator.client.async_get_account
+    answered = asyncio.Event()
+    delivered = asyncio.Event()
+
+    async def slow_read() -> Any:
+        account = await read()
+        answered.set()
+        await delivered.wait()
+        return account
+
+    coordinator.client.async_get_account = slow_read
+    poll = hass.async_create_task(coordinator.async_refresh())
+    await answered.wait()
+    stop = hass.async_create_task(coordinator.async_stop_booking("AA11BB"))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    delivered.set()
+    await poll
+    await stop
+
+    assert coordinator.data.media.reservations == ()
+
+
+async def test_errors_name_times_in_the_configured_time_zone(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    freezer: Any,
+) -> None:
+    """The system may run in UTC while Home Assistant does not."""
+    await hass.config.async_set_time_zone("Asia/Tokyo")
+    _register_reads(
+        aioclient_mock,
+        build_account_payload(reservation=LONG_BOOKING, restricted_prolong=True),
+    )
+    await _setup(hass, account_entry, freezer, DURING)
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(
+            hass,
+            SERVICE_CHANGE_BOOKING_TIME,
+            {"license_plate": "AA11BB", "minutes": 30},
+        )
+
+    assert err.value.translation_placeholders is not None
+    assert err.value.translation_placeholders["until"] == "18:00"

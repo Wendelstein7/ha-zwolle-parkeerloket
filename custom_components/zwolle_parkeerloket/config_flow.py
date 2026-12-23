@@ -7,10 +7,11 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import (
+    SOURCE_REAUTH,
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlow,
+    OptionsFlowWithReload,
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
@@ -51,7 +52,7 @@ def _user_schema() -> vol.Schema:
     )
 
 
-def _reauth_schema() -> vol.Schema:
+def _pincode_schema() -> vol.Schema:
     """Return the schema asking only for the Pincode, since the Meldnummer is fixed."""
     return vol.Schema({vol.Required(CONF_PINCODE): _PINCODE_SELECTOR})
 
@@ -77,8 +78,6 @@ class ZwolleParkeerloketConfigFlow(ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
-    _reauth_entry: ConfigEntry
-
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -86,6 +85,11 @@ class ZwolleParkeerloketConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
+            # A space pasted along with it would pass for a different account.
+            user_input = {
+                **user_input,
+                CONF_MELDNUMMER: user_input[CONF_MELDNUMMER].strip(),
+            }
             await self.async_set_unique_id(user_input[CONF_MELDNUMMER])
             self._abort_if_unique_id_configured()
             errors = await _async_validate_credentials(self.hass, user_input)
@@ -103,42 +107,59 @@ class ZwolleParkeerloketConfigFlow(ConfigFlow, domain=DOMAIN):
         self, entry_data: Mapping[str, Any]
     ) -> ConfigFlowResult:
         """Start the reauthentication flow for an entry whose session was rejected."""
-        self._reauth_entry = self.hass.config_entries.async_get_entry(
-            self.context["entry_id"]
-        )
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Ask for the Pincode again and verify it."""
-        entry = self._reauth_entry
+        """Ask for the Pincode again after the portal rejected it."""
+        return await self._async_step_pincode("reauth_confirm", user_input)
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Let the user enter a new Pincode at a moment of their own choosing.
+
+        The Meldnummer is what identifies the account and its entities, so another
+        Meldnummer is another entry rather than a change to this one.
+        """
+        return await self._async_step_pincode("reconfigure", user_input)
+
+    async def _async_step_pincode(
+        self, step_id: str, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
+        """Ask for the Pincode of an existing entry, verify it and store it."""
+        entry = (
+            self._get_reauth_entry()
+            if self.source == SOURCE_REAUTH
+            else self._get_reconfigure_entry()
+        )
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            data = {**entry.data, CONF_PINCODE: user_input[CONF_PINCODE]}
-            errors = await _async_validate_credentials(self.hass, data)
+            updates = {CONF_PINCODE: user_input[CONF_PINCODE]}
+            errors = await _async_validate_credentials(
+                self.hass, {**entry.data, **updates}
+            )
             if not errors:
-                self.hass.config_entries.async_update_entry(entry, data=data)
-                await self.hass.config_entries.async_reload(entry.entry_id)
-                return self.async_abort(reason="reauth_successful")
+                return self.async_update_reload_and_abort(entry, data_updates=updates)
 
         return self.async_show_form(
-            step_id="reauth_confirm",
-            data_schema=_reauth_schema(),
+            step_id=step_id,
+            data_schema=_pincode_schema(),
             errors=errors,
             description_placeholders={"meldnummer": entry.data[CONF_MELDNUMMER]},
         )
 
     @staticmethod
     @callback
-    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlowWithReload:
         """Return the options flow, which only configures the polling interval."""
         return ZwolleParkeerloketOptionsFlow()
 
 
-class ZwolleParkeerloketOptionsFlow(OptionsFlow):
-    """Handle the polling interval option."""
+class ZwolleParkeerloketOptionsFlow(OptionsFlowWithReload):
+    """Handle the polling interval option, which a reload puts into effect."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None

@@ -38,6 +38,7 @@ the names below.
 | Parking active | `on` while any reservation covers the current moment. |
 | Bookings | How many cars are parked right now. Every booking and its window is an attribute. |
 | Licence plate | Plate of the car whose session ends soonest, or of the next upcoming one. |
+| Session end | When that same car's session ends, for countdowns and reminders. |
 | Parking calendar | Every reservation as a calendar event. See [Several cars](#several-cars). |
 | Zone | Permit zone (e.g. `ZONE1`). Disabled by default. |
 | Licence plate to book | The plate the book button will use. See [Actions](#actions). |
@@ -46,7 +47,7 @@ the names below.
 | Extend by 30 minutes | Add 30 minutes to a parking session. |
 | Shorten by 30 minutes | Take 30 minutes off a parking session. |
 
-When nothing is booked, the plate sensor is `unknown`, the bookings sensor is `0` and the
+When nothing is booked, the plate and session end sensors are `unknown`, the bookings sensor is `0` and the
 binary sensor is `off`.
 
 ## Several cars
@@ -54,8 +55,8 @@ binary sensor is `off`.
 The portal keeps several reservations at once, so more than one car can be parked in the same
 period. Three rules keep that from becoming guesswork:
 
-- **A single-valued entity describes one car.** The licence plate sensor, and the calendar's
-  current event, describe the parked car whose session **ends soonest** — the one most likely
+- **A single-valued entity describes one car.** The licence plate and session end sensors, and
+  the calendar's current event, describe the parked car whose session **ends soonest** — the one most likely
   to need attention. The bookings sensor counts the rest, and every booking is listed in its
   attributes, so a dashboard cannot be misled by the one value it shows.
 - **An action always names a licence plate.** `stop_booking` and `change_booking_time` take
@@ -79,10 +80,10 @@ input and a mirror:
 
 - typing sets the plate that the **Book now** button will book, normalised to the form the
   portal expects (`aa-11-bb` becomes `AA11BB`);
-- when the plate the entities follow **changes** — you booked, or a booking appeared
-  elsewhere — the field snaps to that value, so it reflects what is really booked;
-- a plate you typed is otherwise left alone, and survives restarts, so it is still there
-  next time you book.
+- when the entities start following a **new booking** — you booked, or a booking appeared
+  elsewhere — the field snaps to its plate, so it reflects what is really booked;
+- a plate you typed is otherwise left alone, also when another car leaves, and survives
+  restarts, so it is still there next time you book.
 
 ### Buttons
 
@@ -96,10 +97,8 @@ input and a mirror:
 A button is unavailable whenever the portal would refuse the action, so the UI answers "can I
 do this?" before you find out the hard way.
 
-Booking deliberately always creates the portal's default duration rather than a duration you
-pick: sending a start time of "now" can be rejected as being in the past by the time the
-portal processes it. Use the extend and shorten buttons, or the action below, to reach a
-different duration.
+The book button always books the portal's default duration. Use the extend and shorten buttons
+afterwards, or the `start_booking` action with `minutes`, to reach a different one.
 
 ### Service actions
 
@@ -108,9 +107,35 @@ entities, or its device). Every one of them requires `license_plate`:
 
 | Action | Fields | Description |
 | --- | --- | --- |
-| `start_booking` | `license_plate` | Books that plate starting now. |
+| `start_booking` | `license_plate`, `minutes` (optional) | Books that plate starting now, for `minutes` or else for the portal's default duration. |
 | `stop_booking` | `license_plate` | Cancels the session parking that plate. |
 | `change_booking_time` | `license_plate`, `minutes` | Extends (positive `minutes`) or shortens (negative) the session parking that plate. |
+
+With `minutes`, `start_booking` takes two steps: the portal books its default duration, and is
+then asked to extend or shorten it. Should only the second step fail, the error says that the
+car is booked.
+
+Every action can also return a response, with the booking and the balance (in minutes) after the
+action. `bookings` holds one item for each account you targeted:
+
+```yaml
+- action: zwolle_parkeerloket.start_booking
+  target:
+    entity_id: sensor.zwolle_parkeerloket_balance
+  data:
+    license_plate: AA11BB
+    minutes: 120
+  response_variable: result
+- action: notify.notify
+  data:
+    message: >
+      Parked until {{ as_datetime(result.bookings[0].end).strftime('%H:%M') }},
+      {{ result.bookings[0].balance }} minutes left.
+```
+
+`config_entry_id` (which account it is), `reservation_id`, `license_plate` and `start` are
+included as well. For `stop_booking`, they and
+`end` describe the session as it was before it was cancelled.
 
 A plate is resolved to the session that is parked now, or, if that car is not parked yet, to
 its soonest upcoming session. The portal still receives a reservation id — the plate is just
@@ -119,7 +144,7 @@ what you write.
 ### Guardrails
 
 - **One plate cannot park twice.** The portal refuses two overlapping reservations for the
-  same plate, and so does `start_booking`, before spending a round trip on it. Another car is
+  same plate, and so does `start_booking`, with a clearer message. Another car is
   no problem: book it while the first is parked.
 - **Extending is blocked when the portal blocks it.** The portal names the reservations it
   will not prolong; those cannot be extended from here either.
@@ -166,7 +191,24 @@ sent to the Zwolle portal. They are never sent anywhere else.
 ### Options
 
 **Configure** the integration to change how often the portal is polled (1–60 minutes,
-default 5).
+default 5). Sessions start and end on time in Home Assistant whatever the interval is.
+
+Use **⋮ → Reconfigure** to enter a new Pincode after changing it. A different Meldnummer is a
+different account: add it separately.
+
+### Licence plates in the history
+
+Attributes that name a licence plate are not written to Home Assistant's history. The state of
+the licence plate sensor and of the plate field is a plate itself, which only you can exclude
+(adjust the entity IDs to yours):
+
+```yaml
+recorder:
+  exclude:
+    entities:
+      - sensor.zwolle_parkeerloket_licence_plate
+      - text.zwolle_parkeerloket_licence_plate_to_book
+```
 
 ## Troubleshooting
 
@@ -174,7 +216,9 @@ default 5).
 | --- | --- |
 | `Invalid authentication` during setup | Wrong Meldnummer/Pincode, or the permit is no longer active. |
 | `Failed to connect` during setup | The portal is unreachable, or is down for maintenance. |
-| Sensors stop updating, "needs reauthentication" appears | The session expired and could not be renewed, or the password changed. Reconfigure the integration. |
+| Sensors stop updating, "needs reauthentication" appears | The session expired and could not be renewed, or the password changed. Follow the prompt to enter the current Pincode. |
+| "The portal did not confirm the action" | The answer got lost, so the action may have been applied. It is not repeated, since that could charge twice. The entities are refreshed right away: check them before trying again. |
+| "is booked, but the portal did not confirm…" or "is booked for the portal's default duration" | The car is booked, but not (certainly) for the duration you asked. Check the Session end sensor, and use `change_booking_time` to correct it. |
 | "AA11BB is already parked" when booking | The portal refuses two overlapping reservations for one plate. Stop that session first, or book a different plate. |
 | "No licence plate to book" | The plate field is empty, so the book button has nothing to book. Fill it in. |
 | "There is no parking session for AA11BB" | That plate is not parked, so there is nothing to stop or change. Check the Bookings sensor for the plates that are. |
@@ -200,14 +244,16 @@ and the saved plates — that is the only endpoint polled. A few portal behaviou
 integration:
 
 - An expired session answers `login/getbase` with **HTTP 500 and an HTML body** rather than
-  401, so the client logs in again and retries exactly once.
+  401, so the client logs in again and retries that read exactly once. A change is never
+  repeated after such an error, because it may have been applied. Every action reads the account
+  first instead, which renews the session and shows what earlier actions did.
 - Several reservations can be active at once for different plates, but a second one for a plate
   that already overlaps is refused (`Result: 24`).
 - A reservation is addressed by its `ReservationID`, and a change is a **signed number of
   minutes**: the window and the plate cannot be changed in place. That is why the Calendar
   panel can resize a booking but not move it.
 - Booking omits the start and end dates, so the portal books from the current moment for its own
-  default duration. Business errors arrive with **HTTP 200** and an `ErrorMessage` body, so a
+  default duration: a start of "now" can be in the past by the time the portal processes it. Business errors arrive with **HTTP 200** and an `ErrorMessage` body, so a
   status check alone would report a rejection as a success.
 
 ## Development

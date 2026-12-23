@@ -145,3 +145,19 @@ async def test_reauthentication_clears_the_error(
     assert result["reason"] == "reauth_successful"
     assert account_entry.state is ConfigEntryState.LOADED
     assert account_entry.data[CONF_PINCODE] == "new-pin"
+
+
+async def test_a_maintenance_page_is_retried_without_a_traceback(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A login page that is not JSON is an outage, not a bug to log in full."""
+    aioclient_mock.post(LOGIN_URL, text="<html>onderhoud</html>")
+    account_entry.add_to_hass(hass)
+
+    assert not await hass.config_entries.async_setup(account_entry.entry_id)
+
+    assert account_entry.state is ConfigEntryState.SETUP_RETRY
+    assert "Unexpected error" not in caplog.text

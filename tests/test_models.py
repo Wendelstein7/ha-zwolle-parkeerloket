@@ -15,6 +15,8 @@ from custom_components.zwolle_parkeerloket.models import (
     normalise_plate,
 )
 
+from .helpers import build_account_payload
+
 MOMENT = datetime(2026, 10, 5, 8, 15, tzinfo=UTC)
 
 
@@ -559,3 +561,17 @@ def test_merge_accepts_a_full_model_response(account_payload: dict[str, Any]) ->
 
     assert merged.media[0].balance == 7140
     assert len(merged.media[0].reservations) == 1
+
+
+def test_an_upcoming_reservation_cannot_end_before_it_starts() -> None:
+    """Shortening stops at the start, not at the current moment."""
+    payload = build_account_payload(
+        reservation=("2026-10-05T14:00:00Z", "2026-10-05T15:00:00Z")
+    )
+    media = Account.from_json(payload).media[0]
+    (reservation,) = media.reservations
+    now = datetime(2026, 10, 5, 10, 0, tzinfo=UTC)
+
+    assert media.can_change_by(reservation, -30, now)
+    assert not media.can_change_by(reservation, -60, now)
+    assert not media.can_change_by(reservation, -120, now)

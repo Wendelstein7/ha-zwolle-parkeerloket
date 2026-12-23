@@ -2,9 +2,12 @@
 # pytest-homeassistant-custom-component pins the exact Home Assistant release it
 # supports; homeassistant and pytest are listed explicitly for clarity.
 #
-# These are the *newest* releases, so breakage is noticed early. The current
-# stable pair (pytest-homeassistant-custom-component 0.13.367 + homeassistant
-# 2026.9.4, which is what the `stable` Docker image runs) is verified by a
-# separate CI job; see .github/workflows/test.yml.
-homeassistant==2026.10.0b0
-pytest-homeassistant-custom-component==0.13.368
+# This is the newest pair there is a test harness for. The minimum
+# in hacs.json is verified by a separate CI job; see .github/workflows/test.yml.
+#
+# The constraints are Home Assistant's own. Without them its dependencies float to
+# releases it does not support, which broke the suite in December 2026 when
+# habluetooth 10 came out. Keep the version in the URL equal to the pin below.
+-c https://raw.githubusercontent.com/home-assistant/core/2026.10.4/homeassistant/package_constraints.txt
+homeassistant==2026.10.4
+pytest-homeassistant-custom-component==0.13.375

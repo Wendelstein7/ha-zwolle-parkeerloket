@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -29,6 +30,7 @@ async def async_setup_entry(
         [
             ZwolleParkeerloketBalanceSensor(coordinator),
             ZwolleParkeerloketPlateSensor(coordinator),
+            ZwolleParkeerloketSessionEndSensor(coordinator),
             ZwolleParkeerloketBookingsSensor(coordinator),
             ZwolleParkeerloketZoneSensor(coordinator),
         ]
@@ -61,6 +63,7 @@ class ZwolleParkeerloketPlateSensor(ZwolleParkeerloketEntity, SensorEntity):
     """
 
     _attr_icon = "mdi:car"
+    _unrecorded_attributes = frozenset({"display_value"})
 
     def __init__(self, coordinator: ZwolleParkeerloketCoordinator) -> None:
         """Create the licence plate sensor."""
@@ -94,6 +97,27 @@ class ZwolleParkeerloketPlateSensor(ZwolleParkeerloketEntity, SensorEntity):
         }
 
 
+class ZwolleParkeerloketSessionEndSensor(ZwolleParkeerloketEntity, SensorEntity):
+    """When the session of the car the account is following ends.
+
+    This is the same car the licence plate sensor names, so the two can be used
+    together, in a reminder for example.
+    """
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:timer-sand"
+
+    def __init__(self, coordinator: ZwolleParkeerloketCoordinator) -> None:
+        """Create the session end sensor."""
+        super().__init__(coordinator, "session_end")
+
+    @property
+    def native_value(self) -> datetime | None:
+        """Return the end of the soonest-ending booking."""
+        reservation = self.reservation
+        return None if reservation is None else reservation.valid_until
+
+
 class ZwolleParkeerloketBookingsSensor(ZwolleParkeerloketEntity, SensorEntity):
     """How many cars are parked right now, with every booking as an attribute.
 
@@ -103,6 +127,8 @@ class ZwolleParkeerloketBookingsSensor(ZwolleParkeerloketEntity, SensorEntity):
     """
 
     _attr_icon = "mdi:car-multiple"
+    # Names every licence plate, and changes too often to be worth storing.
+    _unrecorded_attributes = frozenset({"reservations"})
     _attr_state_class = SensorStateClass.MEASUREMENT
 
     def __init__(self, coordinator: ZwolleParkeerloketCoordinator) -> None:

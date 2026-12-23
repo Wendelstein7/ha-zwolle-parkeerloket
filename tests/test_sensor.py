@@ -272,3 +272,93 @@ async def test_entities_are_grouped_in_one_device(
             er.async_get(hass).async_get(entity_id_for(hass, platform, key)).device_id
             == device_id
         )
+
+
+async def test_session_end_follows_the_same_car_as_the_plate(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    freezer: Any,
+) -> None:
+    """The end shown is that of the car whose session ends soonest."""
+    freezer.move_to(DURING)
+    later = reservation_payload(
+        reservation_id=555002,
+        plate="CC22DD",
+        valid_from=START,
+        valid_until="2026-10-05T10:00:00+00:00",
+    )
+    _mock_portal(
+        aioclient_mock,
+        build_account_payload(reservation=(START, END), also_reserved=[later]),
+    )
+    await _setup(hass, account_entry)
+
+    state = _state(hass, "sensor", "session_end")
+    assert state.state == END
+    assert state.attributes["device_class"] == "timestamp"
+    assert _state(hass, "sensor", "plate").state == "AA11BB"
+
+
+async def test_entities_follow_the_clock_between_polls(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    freezer: Any,
+) -> None:
+    """A session starts and ends on time, not at the first poll after it."""
+    account_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(account_entry, options={"scan_interval": 60})
+    freezer.move_to("2026-10-05T07:55:00+00:00")
+    _mock_portal(
+        aioclient_mock,
+        build_account_payload(reservation=(START, "2026-10-05T08:40:00+00:00")),
+    )
+    assert await hass.config_entries.async_setup(account_entry.entry_id)
+    await hass.async_block_till_done()
+    requests = aioclient_mock.call_count
+
+    async def at(moment: str) -> tuple[str, str, bool]:
+        freezer.move_to(moment)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        return (
+            _state(hass, "binary_sensor", "parking_active").state,
+            _state(hass, "sensor", "bookings").state,
+            _state(hass, "button", "shorten_time").state != "unavailable",
+        )
+
+    assert await at("2026-10-05T07:59:00+00:00") == ("off", "0", True)
+    assert await at("2026-10-05T08:00:01+00:00") == ("on", "1", True)
+    # Less than half an hour left, so half an hour can no longer be taken off.
+    assert await at("2026-10-05T08:10:01+00:00") == ("on", "1", False)
+    assert await at("2026-10-05T08:40:01+00:00") == ("off", "0", False)
+    assert _state(hass, "sensor", "session_end").state == "unknown"
+    assert aioclient_mock.call_count == requests
+
+
+@pytest.mark.parametrize(
+    ("platform", "key", "attribute"),
+    [
+        ("sensor", "bookings", "reservations"),
+        ("sensor", "plate", "display_value"),
+        ("calendar", "calendar", "message"),
+    ],
+)
+async def test_attributes_with_a_plate_are_not_recorded(
+    hass: HomeAssistant,
+    aioclient_mock: Any,
+    account_entry: MockConfigEntry,
+    freezer: Any,
+    platform: str,
+    key: str,
+    attribute: str,
+) -> None:
+    """Licence plates in attributes stay out of the history database."""
+    freezer.move_to(DURING)
+    _mock_portal(aioclient_mock, _payload(START, END))
+    await _setup(hass, account_entry)
+
+    state = _state(hass, platform, key)
+    assert attribute in state.attributes
+    assert attribute in state.state_info["unrecorded_attributes"]

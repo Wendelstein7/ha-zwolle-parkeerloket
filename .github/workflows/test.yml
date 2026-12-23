@@ -26,11 +26,10 @@ jobs:
       - name: Run tests
         run: pytest
 
-  pytest-stable:
-    # The requirements pin the newest release; users run the stable one, and the
-    # supported API surface moves between them. Install the stable pair on top so
-    # a break on stable is caught here rather than by a user.
-    name: pytest (current stable)
+  pytest-minimum:
+    # hacs.json promises that this release is new enough. There is no test harness
+    # for 2026.3.0 itself, so the first patch release stands in for it.
+    name: pytest (minimum supported)
     runs-on: ubuntu-latest
     steps:
       - name: Check out the repository
@@ -43,10 +42,10 @@ jobs:
 
       - name: Install test dependencies
         run: |
-          pip install -r requirements_test.txt
           pip install \
-            "pytest-homeassistant-custom-component==0.13.367" \
-            "homeassistant==2026.9.4"
+            "pytest-homeassistant-custom-component==0.13.317" \
+            "homeassistant==2026.3.1" \
+            -c https://raw.githubusercontent.com/home-assistant/core/2026.3.1/homeassistant/package_constraints.txt
 
       - name: Show the Home Assistant version under test
         run: python -c "from homeassistant.const import __version__; print(__version__)"

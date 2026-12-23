@@ -15,6 +15,13 @@
         "data": {
           "pincode": "Pincode"
         }
+      },
+      "reconfigure": {
+        "title": "Pincode wijzigen",
+        "description": "Vul de huidige pincode van meldnummer {meldnummer} in. Voeg een ander meldnummer toe als nieuw account.",
+        "data": {
+          "pincode": "Pincode"
+        }
       }
     },
     "error": {
@@ -24,7 +31,8 @@
     },
     "abort": {
       "already_configured": "Dit meldnummer is al ingesteld.",
-      "reauth_successful": "Opnieuw aanmelden is gelukt."
+      "reauth_successful": "Opnieuw aanmelden is gelukt.",
+      "reconfigure_successful": "De pincode is gewijzigd."
     }
   },
   "options": {
@@ -45,6 +53,9 @@
       },
       "plate": {
         "name": "Kenteken"
+      },
+      "session_end": {
+        "name": "Einde sessie"
       },
       "bookings": {
         "name": "Boekingen"
@@ -86,11 +97,15 @@
   "services": {
     "start_booking": {
       "name": "Start boeking",
-      "description": "Boek een parkeersessie voor een kenteken die nu begint, voor de standaardduur van het portaal.",
+      "description": "Boek een parkeersessie voor een kenteken die nu begint.",
       "fields": {
         "license_plate": {
           "name": "Kenteken",
           "description": "Te boeken kenteken. Het portaal weigert een kenteken dat al een overlappende boeking heeft."
+        },
+        "minutes": {
+          "name": "Duur",
+          "description": "Hoe lang u wilt parkeren, in minuten. Laat leeg voor de standaardduur van het portaal. Het portaal boekt eerst die standaardduur en past die daarna aan."
         }
       }
     },
@@ -123,6 +138,9 @@
     "no_target": {
       "message": "Kies het parkeeraccount waarop de actie moet worden uitgevoerd."
     },
+    "account_not_loaded": {
+      "message": "{account} is nu niet beschikbaar. Controleer de status onder Apparaten & diensten en probeer het opnieuw."
+    },
     "no_booking_for_plate": {
       "message": "Er is geen parkeersessie voor {plate}."
     },
@@ -134,6 +152,18 @@
     },
     "plate_already_parked": {
       "message": "{plate} staat al geparkeerd. Het portaal weigert twee overlappende boekingen voor één kenteken."
+    },
+    "beyond_bookable_window": {
+      "message": "Er is niets geboekt: {minutes} minuten vanaf nu is later dan {until}, wat het portaal maximaal toestaat."
+    },
+    "booked_duration_unknown": {
+      "message": "{plate} is geboekt, maar het portaal heeft niet bevestigd dat de sessie {minutes} minuten duurt. Controleer wanneer die eindigt."
+    },
+    "booked_duration_rejected": {
+      "message": "{plate} is geboekt voor de standaardduur van het portaal. Het portaal weigerde die te wijzigen naar {minutes} minuten: {message}"
+    },
+    "booked_duration_failed": {
+      "message": "{plate} is geboekt voor de standaardduur van het portaal. Wijzigen naar {minutes} minuten was niet mogelijk."
     },
     "several_bookings": {
       "message": "Er staan meerdere auto's geparkeerd, dus het is niet duidelijk welke boeking deze knop bedoelt. Gebruik de actie stop_booking of change_booking_time met een kenteken, of de kalender."
@@ -147,6 +177,9 @@
     "unknown_booking": {
       "message": "Die boeking staat niet meer in het portaal. Ververs en probeer opnieuw."
     },
+    "booking_changed": {
+      "message": "De boeking is intussen gewijzigd. Controleer de eindtijd en probeer het opnieuw."
+    },
     "reservation_rejected_time": {
       "message": "Het portaal weigerde de wijziging: {message}"
     },
@@ -158,6 +191,12 @@
     },
     "cannot_connect_write": {
       "message": "Kan het Zwolle Parkeerloket niet bereiken; de actie is niet uitgevoerd."
+    },
+    "outcome_unknown": {
+      "message": "Het portaal heeft de actie niet bevestigd, dus het is onzeker of die is uitgevoerd. Controleer uw boekingen voordat u het opnieuw probeert."
+    },
+    "invalid_auth_write": {
+      "message": "Het portaal weigerde het meldnummer of de pincode; de actie is niet uitgevoerd. Meld de integratie eerst opnieuw aan."
     },
     "calendar_start_is_fixed": {
       "message": "Een boeking kan niet worden verplaatst: hij begint om {start}. Het portaal wijzigt alleen hoe lang hij duurt."

@@ -13,6 +13,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.zwolle_parkeerloket.const import (
+    CONF_MELDNUMMER,
     CONF_PINCODE,
     CONF_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL_MINUTES,
@@ -20,6 +21,7 @@ from custom_components.zwolle_parkeerloket.const import (
 )
 
 from .helpers import (
+    GETBASE_URL,
     LOGIN_URL,
     MELDNUMMER,
     PINCODE,
@@ -198,6 +200,8 @@ async def test_options_flow_stores_the_scan_interval(
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert account_entry.options[CONF_SCAN_INTERVAL] == 15
+    # In effect right away, without a manual reload.
+    assert account_entry.runtime_data.update_interval.total_seconds() == 15 * 60
     assert account_entry.state is ConfigEntryState.LOADED
 
 
@@ -213,4 +217,54 @@ async def test_options_default_is_used_when_unset(
 
     assert result["data_schema"]({}) == {
         CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL_MINUTES
+    }
+
+
+async def test_spaces_around_the_meldnummer_are_ignored(
+    hass: HomeAssistant, mocked_portal: Any, account_entry: MockConfigEntry
+) -> None:
+    """A pasted space does not make it a different account."""
+    account_entry.add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_USER},
+        data={CONF_MELDNUMMER: f" {MELDNUMMER} ", CONF_PINCODE: PINCODE},
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
+async def test_reconfigure_changes_the_pincode(
+    hass: HomeAssistant, aioclient_mock: Any, account_entry: MockConfigEntry
+) -> None:
+    """The Pincode can be changed at any time, once the portal accepts it."""
+    account_entry.add_to_hass(hass)
+    aioclient_mock.post(LOGIN_URL, json=load_fixture("login_rejected.json"))
+
+    result = await account_entry.start_reconfigure_flow(hass)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PINCODE: "wrong"}
+    )
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert account_entry.data[CONF_PINCODE] == PINCODE
+
+    payload = load_fixture("account_active_reservation.json")
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(LOGIN_URL, json=payload)
+    aioclient_mock.post(GETBASE_URL, json=payload)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PINCODE: "new-pin"}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert account_entry.data == {
+        CONF_MELDNUMMER: MELDNUMMER,
+        CONF_PINCODE: "new-pin",
     }

@@ -15,6 +15,13 @@
         "data": {
           "pincode": "Pincode"
         }
+      },
+      "reconfigure": {
+        "title": "Change the Pincode",
+        "description": "Enter the current Pincode of Meldnummer {meldnummer}. To use another Meldnummer, add it as a new account instead.",
+        "data": {
+          "pincode": "Pincode"
+        }
       }
     },
     "error": {
@@ -24,7 +31,8 @@
     },
     "abort": {
       "already_configured": "This Meldnummer is already configured.",
-      "reauth_successful": "Reauthentication was successful."
+      "reauth_successful": "Reauthentication was successful.",
+      "reconfigure_successful": "The Pincode was changed."
     }
   },
   "options": {
@@ -45,6 +53,9 @@
       },
       "plate": {
         "name": "Licence plate"
+      },
+      "session_end": {
+        "name": "Session end"
       },
       "bookings": {
         "name": "Bookings"
@@ -86,11 +97,15 @@
   "services": {
     "start_booking": {
       "name": "Start booking",
-      "description": "Book a parking session for a licence plate, starting now, for the portal's default duration.",
+      "description": "Book a parking session for a licence plate, starting now.",
       "fields": {
         "license_plate": {
           "name": "Licence plate",
           "description": "Plate to book. The portal refuses a plate that already has an overlapping booking."
+        },
+        "minutes": {
+          "name": "Duration",
+          "description": "How long to park, in minutes. Leave empty for the portal's default duration. The portal books that default first and is then asked to change it."
         }
       }
     },
@@ -123,6 +138,9 @@
     "no_target": {
       "message": "Select the parking account to act on."
     },
+    "account_not_loaded": {
+      "message": "{account} is not available right now. Check its status under Devices & services and try again."
+    },
     "no_booking_for_plate": {
       "message": "There is no parking session for {plate}."
     },
@@ -134,6 +152,18 @@
     },
     "plate_already_parked": {
       "message": "{plate} is already parked. The portal refuses two overlapping bookings for one licence plate."
+    },
+    "beyond_bookable_window": {
+      "message": "Nothing was booked: {minutes} minutes from now is beyond {until}, which is as far as the portal allows."
+    },
+    "booked_duration_unknown": {
+      "message": "{plate} is booked, but the portal did not confirm that the session lasts {minutes} minutes. Check when it ends."
+    },
+    "booked_duration_rejected": {
+      "message": "{plate} is booked for the portal's default duration. The portal refused to change it to {minutes} minutes: {message}"
+    },
+    "booked_duration_failed": {
+      "message": "{plate} is booked for the portal's default duration. Changing it to {minutes} minutes was not possible."
     },
     "several_bookings": {
       "message": "Several cars are parked, so it is not clear which booking this button means. Use the stop_booking or change_booking_time action with a licence plate, or the calendar."
@@ -147,6 +177,9 @@
     "unknown_booking": {
       "message": "The portal no longer lists that booking. Refresh and try again."
     },
+    "booking_changed": {
+      "message": "The booking has changed in the meantime. Check its end time and try again."
+    },
     "reservation_rejected_time": {
       "message": "The portal rejected the change: {message}"
     },
@@ -158,6 +191,12 @@
     },
     "cannot_connect_write": {
       "message": "Could not reach the Zwolle Parkeerloket; the action was not applied."
+    },
+    "outcome_unknown": {
+      "message": "The portal did not confirm the action, so it may or may not have been applied. Check your bookings before trying again."
+    },
+    "invalid_auth_write": {
+      "message": "The portal rejected the Meldnummer or Pincode; the action was not applied. Reauthenticate the integration first."
     },
     "calendar_start_is_fixed": {
       "message": "A booking cannot be moved: it starts at {start}. The portal only changes how long it lasts."

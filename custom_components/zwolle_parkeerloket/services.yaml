@@ -7,6 +7,15 @@ start_booking:
       required: true
       selector:
         text:
+    minutes:
+      required: false
+      example: 120
+      selector:
+        number:
+          min: 1
+          max: 1440
+          unit_of_measurement: min
+          mode: box
 
 stop_booking:
   target:

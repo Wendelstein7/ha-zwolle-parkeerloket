@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Awaitable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -107,7 +108,10 @@ class ZwolleParkeerloketCoordinator(DataUpdateCoordinator[ZwolleParkeerloketData
             ) from err
         except (CannotConnect, ApiError) as err:
             raise UpdateFailed(f"could not read the account: {err}") from err
+        return self._select_media(account)
 
+    def _select_media(self, account: Account) -> ZwolleParkeerloketData:
+        """Return the account with this entry's permit medium picked out."""
         media = account.find_media(self.meldnummer, self.permit_media_type_id)
         if media is None:
             raise UpdateFailed(
@@ -186,15 +190,31 @@ class ZwolleParkeerloketCoordinator(DataUpdateCoordinator[ZwolleParkeerloketData
         self.plate_draft = plate
         self.async_update_listeners()
 
+    @asynccontextmanager
+    async def _fresh_account(self) -> AsyncIterator[None]:
+        """Hold the lock for an action, on an account that was only just read.
+
+        Every action reads first, for two reasons. An earlier action may have ended
+        without an answer, so acting on what was known before it could repeat it. And
+        reading renews an expired session, so that a change never has to be sent a
+        second time to get through.
+
+        Raises:
+            HomeAssistantError: the account could not be read, so nothing was changed.
+        """
+        async with self._lock:
+            account = await self._async_request(self.client.async_get_account())
+            self.async_set_updated_data(self._select_media(account))
+            yield
+
     async def async_start_booking(
         self, license_plate: str, minutes: int | None = None
     ) -> Reservation | None:
         """Book a session for a licence plate, starting now.
 
         The portal refuses a booking for a plate that already has an overlapping
-        reservation (``Result`` 24), so the same rule is applied here first: the
-        user gets a clear message without a round trip, and the portal is spared
-        a request it would only reject.
+        reservation (``Result`` 24), so the same rule is applied here first, which
+        gives the user a clearer message.
 
         The portal always books its own default duration. When ``minutes`` asks for
         another one, the new session is extended or shortened right after booking,
@@ -210,7 +230,7 @@ class ZwolleParkeerloketCoordinator(DataUpdateCoordinator[ZwolleParkeerloketData
                 booked but not for the requested duration.
         """
         plate = self._normalise_plate(license_plate)
-        async with self._lock:
+        async with self._fresh_account():
             media = self.data.media
             now = dt_util.utcnow()
             if media.active_reservation_for_plate(plate, now) is not None:
@@ -235,7 +255,7 @@ class ZwolleParkeerloketCoordinator(DataUpdateCoordinator[ZwolleParkeerloketData
                 )
 
             known_ids = {item.reservation_id for item in media.reservations}
-            permit = await self._async_write(
+            permit = await self._async_request(
                 self.client.async_create_reservation(media.code or "", plate)
             )
             self._apply_permit(permit)
@@ -243,31 +263,42 @@ class ZwolleParkeerloketCoordinator(DataUpdateCoordinator[ZwolleParkeerloketData
             # run slightly ahead of ours.
             booked = self.data.media.new_reservation_for_plate(plate, known_ids)
 
+            if booked is None:
+                self._async_reread_account()
             if minutes is None:
                 return booked
+            if booked is None:
+                raise self._duration_error("booked_duration_unknown", plate, minutes)
+            difference = minutes - booked.duration_minutes
+            if difference == 0:
+                return booked
             try:
-                return await self._async_set_duration(booked, minutes)
+                return await self._async_change(booked, difference)
             except HomeAssistantError as err:
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN,
-                    translation_key="booked_without_duration",
-                    translation_placeholders={
-                        "plate": plate,
-                        "minutes": str(minutes),
-                        "reason": str(err),
-                    },
-                ) from err
+                # A message of its own for every cause, because the text of another
+                # error cannot be inserted in the user's language.
+                message = (err.translation_placeholders or {}).get("message")
+                if err.translation_key == "outcome_unknown":
+                    key = "booked_duration_unknown"
+                elif message is not None:
+                    key = "booked_duration_rejected"
+                else:
+                    key = "booked_duration_failed"
+                raise self._duration_error(key, plate, minutes, message) from err
 
-    async def _async_set_duration(
-        self, reservation: Reservation | None, minutes: int
-    ) -> Reservation | None:
-        """Make a session that was just booked last ``minutes``."""
-        if reservation is None:
-            raise self._unknown_booking()
-        difference = minutes - reservation.duration_minutes
-        if difference == 0:
-            return reservation
-        return await self._async_change(reservation, difference)
+    @staticmethod
+    def _duration_error(
+        key: str, plate: str, minutes: int, message: str | None = None
+    ) -> HomeAssistantError:
+        """Return the error for a car that is booked, but not for the time asked."""
+        placeholders = {"plate": plate, "minutes": str(minutes)}
+        if message is not None:
+            placeholders["message"] = message
+        return HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key=key,
+            translation_placeholders=placeholders,
+        )
 
     async def async_stop_booking(self, license_plate: str) -> Reservation:
         """Cancel the session parking a plate, refunding any unused minutes.
@@ -279,7 +310,7 @@ class ZwolleParkeerloketCoordinator(DataUpdateCoordinator[ZwolleParkeerloketData
             ServiceValidationError: that plate has no reservation to cancel.
             HomeAssistantError: the portal could not be reached.
         """
-        async with self._lock:
+        async with self._fresh_account():
             return await self._async_stop(self._require_reservation(license_plate))
 
     async def async_stop_reservation(self, reservation: Reservation) -> Reservation:
@@ -289,12 +320,12 @@ class ZwolleParkeerloketCoordinator(DataUpdateCoordinator[ZwolleParkeerloketData
         comes in here directly; the plate-based action above resolves to the same
         call, which keeps both paths from drifting apart.
         """
-        async with self._lock:
+        async with self._fresh_account():
             return await self._async_stop(self._require_current(reservation))
 
     async def _async_stop(self, reservation: Reservation) -> Reservation:
         """Cancel a reservation, with the lock held."""
-        permit = await self._async_write(
+        permit = await self._async_request(
             self.client.async_end_reservation(
                 self.data.media.code or "", reservation.reservation_id
             )
@@ -315,7 +346,7 @@ class ZwolleParkeerloketCoordinator(DataUpdateCoordinator[ZwolleParkeerloketData
                 not possible.
             HomeAssistantError: the portal could not be reached.
         """
-        async with self._lock:
+        async with self._fresh_account():
             return await self._async_change(
                 self._require_reservation(license_plate), minutes
             )
@@ -333,7 +364,7 @@ class ZwolleParkeerloketCoordinator(DataUpdateCoordinator[ZwolleParkeerloketData
             ServiceValidationError: the change is not possible.
             HomeAssistantError: the portal could not be reached.
         """
-        async with self._lock:
+        async with self._fresh_account():
             current = self._require_current(reservation)
             if current.valid_until != reservation.valid_until:
                 raise ServiceValidationError(
@@ -360,7 +391,7 @@ class ZwolleParkeerloketCoordinator(DataUpdateCoordinator[ZwolleParkeerloketData
                 },
             )
 
-        permit = await self._async_write(
+        permit = await self._async_request(
             self.client.async_update_reservation(
                 media.code or "", reservation.reservation_id, minutes
             )
@@ -410,8 +441,8 @@ class ZwolleParkeerloketCoordinator(DataUpdateCoordinator[ZwolleParkeerloketData
                 translation_placeholders={"plate": license_plate},
             ) from err
 
-    async def _async_write(self, request: Any) -> Mapping[str, Any]:
-        """Await a write request, translating its failures into Home Assistant errors."""
+    async def _async_request[T](self, request: Awaitable[T]) -> T:
+        """Await a request for an action, translating its failures for the user."""
         try:
             return await request
         except ApiError as err:

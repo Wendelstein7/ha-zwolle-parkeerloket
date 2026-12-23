@@ -363,23 +363,53 @@ async def test_end_reservation_sends_the_id(
     assert response["Permit"]["PermitMedias"][0]["ActiveReservations"] == []
 
 
-async def test_writes_reuse_a_session_that_expired(
+async def test_a_read_before_a_write_renews_the_session(
     client: DVSPortalClient, fake_portal: FakePortal, empty_portal: FakePortal
 ) -> None:
-    """A write after a session timeout logs in again and still succeeds."""
+    """After a session timeout, reading logs in again and the write goes through."""
     await client.async_login()
     fake_portal.expire_sessions()
 
+    await client.async_get_account()
     response = await client.async_create_reservation(MELDNUMMER, "AA11BB")
 
     assert fake_portal.login_calls == 2
     assert response["Permit"]["PermitMedias"][0]["ActiveReservations"]
 
 
+async def test_a_write_is_not_repeated_after_a_server_error(
+    client: DVSPortalClient, fake_portal: FakePortal, empty_portal: FakePortal
+) -> None:
+    """HTTP 500 may be an expired session or a crash halfway, so it proves nothing."""
+    await client.async_login()
+    fake_portal.expire_sessions()
+
+    with pytest.raises(OutcomeUnknown):
+        await client.async_create_reservation(MELDNUMMER, "AA11BB")
+
+    assert fake_portal.login_calls == 1
+    assert fake_portal.received_paths.count(fake_portal.create_path) == 1
+
+
+async def test_a_write_refused_with_401_is_sent_again_after_login(
+    client: DVSPortalClient, fake_portal: FakePortal, empty_portal: FakePortal
+) -> None:
+    """HTTP 401 says that nothing was done, so once more is safe."""
+    fake_portal.stale_status = 401
+    await client.async_login()
+    fake_portal.expire_sessions()
+
+    response = await client.async_create_reservation(MELDNUMMER, "AA11BB")
+
+    assert fake_portal.login_calls == 2
+    assert len(response["Permit"]["PermitMedias"][0]["ActiveReservations"]) == 1
+
+
 async def test_write_against_a_dead_session_fails(
     client: DVSPortalClient, fake_portal: FakePortal, empty_portal: FakePortal
 ) -> None:
-    """When the retry cannot recover either, the failure is reported, not looped."""
+    """When logging in cannot recover either, the failure is reported, not looped."""
+    fake_portal.stale_status = 401
     await client.async_login()
     fake_portal.expire_sessions()
     fake_portal.login_rejection = load_fixture("login_rejected.json")

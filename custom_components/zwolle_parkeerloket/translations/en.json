@@ -156,8 +156,14 @@
     "beyond_bookable_window": {
       "message": "Nothing was booked: {minutes} minutes from now is beyond {until}, which is as far as the portal allows."
     },
-    "booked_without_duration": {
-      "message": "{plate} is booked, but it is not certain that the session lasts {minutes} minutes. Check when it ends. {reason}"
+    "booked_duration_unknown": {
+      "message": "{plate} is booked, but the portal did not confirm that the session lasts {minutes} minutes. Check when it ends."
+    },
+    "booked_duration_rejected": {
+      "message": "{plate} is booked for the portal's default duration. The portal refused to change it to {minutes} minutes: {message}"
+    },
+    "booked_duration_failed": {
+      "message": "{plate} is booked for the portal's default duration. Changing it to {minutes} minutes was not possible."
     },
     "several_bookings": {
       "message": "Several cars are parked, so it is not clear which booking this button means. Use the stop_booking or change_booking_time action with a licence plate, or the calendar."

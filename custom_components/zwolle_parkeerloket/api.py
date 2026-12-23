@@ -282,47 +282,27 @@ class DVSPortalClient:
         The portal answers a rejected change with HTTP 200 and an ``ErrorMessage``
         body, so a bare status check would report failures as successes.
 
-        A change is only ever sent again when the first attempt certainly did
-        nothing, which is when the session turns out to have expired.
+        A change is only sent again after a 401, which says that nothing was done.
+        An expired session usually answers HTTP 500 instead, but so does a portal
+        that fails after applying the change, so that is never a reason to repeat
+        it. Callers read the account first, which renews the session.
 
         Raises:
             OutcomeUnknown: the change was sent, but never confirmed.
         """
         try:
-            data = await self._async_post(path, payload, is_write=True)
-        except _StaleSession as err:
-            if err.status != 401 and await self._async_session_is_alive():
-                # The session was fine, so the portal failed on the change itself
-                # and may have done so after applying it.
-                raise OutcomeUnknown(
-                    f"the portal failed while handling {path}"
-                ) from err
-            _LOGGER.debug("Session expired before %s, logging in again", path)
-            await self.async_login()
             try:
                 data = await self._async_post(path, payload, is_write=True)
-            except _StaleSession as retry_err:
-                raise OutcomeUnknown(
-                    f"the portal failed while handling {path}"
-                ) from retry_err
+            except _StaleSession as err:
+                if err.status != 401:
+                    raise
+                _LOGGER.debug("Session refused for %s, logging in again", path)
+                await self.async_login()
+                data = await self._async_post(path, payload, is_write=True)
+        except _StaleSession as err:
+            raise OutcomeUnknown(f"the portal failed while handling {path}") from err
         _raise_for_error_message(data)
         return data
-
-    async def _async_session_is_alive(self) -> bool:
-        """Return whether the portal still accepts the current session.
-
-        An expired session and a crash look the same on a write, HTTP 500 with an
-        HTML body, so the harmless read endpoint is asked to tell them apart. When
-        it cannot be reached either, the session gets the benefit of the doubt: that
-        leads to reporting an unknown outcome instead of repeating the change.
-        """
-        try:
-            await self._async_post("login/getbase", None)
-        except _StaleSession:
-            return False
-        except DVSPortalError:
-            return True
-        return True
 
     async def _async_post(
         self,

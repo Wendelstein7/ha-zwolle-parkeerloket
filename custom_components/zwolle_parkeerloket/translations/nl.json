@@ -156,8 +156,14 @@
     "beyond_bookable_window": {
       "message": "Er is niets geboekt: {minutes} minuten vanaf nu is later dan {until}, wat het portaal maximaal toestaat."
     },
-    "booked_without_duration": {
-      "message": "{plate} is geboekt, maar het is niet zeker dat de sessie {minutes} minuten duurt. Controleer wanneer die eindigt. {reason}"
+    "booked_duration_unknown": {
+      "message": "{plate} is geboekt, maar het portaal heeft niet bevestigd dat de sessie {minutes} minuten duurt. Controleer wanneer die eindigt."
+    },
+    "booked_duration_rejected": {
+      "message": "{plate} is geboekt voor de standaardduur van het portaal. Het portaal weigerde die te wijzigen naar {minutes} minuten: {message}"
+    },
+    "booked_duration_failed": {
+      "message": "{plate} is geboekt voor de standaardduur van het portaal. Wijzigen naar {minutes} minuten was niet mogelijk."
     },
     "several_bookings": {
       "message": "Er staan meerdere auto's geparkeerd, dus het is niet duidelijk welke boeking deze knop bedoelt. Gebruik de actie stop_booking of change_booking_time met een kenteken, of de kalender."

@@ -133,7 +133,8 @@ action. `bookings` holds one item for each account you targeted:
       {{ result.bookings[0].balance }} minutes left.
 ```
 
-`reservation_id`, `license_plate` and `start` are included as well. For `stop_booking`, they and
+`config_entry_id` (which account it is), `reservation_id`, `license_plate` and `start` are
+included as well. For `stop_booking`, they and
 `end` describe the session as it was before it was cancelled.
 
 A plate is resolved to the session that is parked now, or, if that car is not parked yet, to
@@ -143,7 +144,7 @@ what you write.
 ### Guardrails
 
 - **One plate cannot park twice.** The portal refuses two overlapping reservations for the
-  same plate, and so does `start_booking`, before spending a round trip on it. Another car is
+  same plate, and so does `start_booking`, with a clearer message. Another car is
   no problem: book it while the first is parked.
 - **Extending is blocked when the portal blocks it.** The portal names the reservations it
   will not prolong; those cannot be extended from here either.
@@ -217,7 +218,7 @@ recorder:
 | `Failed to connect` during setup | The portal is unreachable, or is down for maintenance. |
 | Sensors stop updating, "needs reauthentication" appears | The session expired and could not be renewed, or the password changed. Follow the prompt to enter the current Pincode. |
 | "The portal did not confirm the action" | The answer got lost, so the action may have been applied. It is not repeated, since that could charge twice. The entities are refreshed right away: check them before trying again. |
-| "is booked, but it is not certain that the session lasts…" | The car is booked, but setting the duration failed. Check the Session end sensor, and use `change_booking_time` to correct it. |
+| "is booked, but the portal did not confirm…" or "is booked for the portal's default duration" | The car is booked, but not (certainly) for the duration you asked. Check the Session end sensor, and use `change_booking_time` to correct it. |
 | "AA11BB is already parked" when booking | The portal refuses two overlapping reservations for one plate. Stop that session first, or book a different plate. |
 | "No licence plate to book" | The plate field is empty, so the book button has nothing to book. Fill it in. |
 | "There is no parking session for AA11BB" | That plate is not parked, so there is nothing to stop or change. Check the Bookings sensor for the plates that are. |
@@ -243,8 +244,9 @@ and the saved plates — that is the only endpoint polled. A few portal behaviou
 integration:
 
 - An expired session answers `login/getbase` with **HTTP 500 and an HTML body** rather than
-  401, so the client logs in again and retries exactly once. A change is only repeated after
-  checking that the session really had expired, because the first attempt may have worked.
+  401, so the client logs in again and retries that read exactly once. A change is never
+  repeated after such an error, because it may have been applied. Every action reads the account
+  first instead, which renews the session and shows what earlier actions did.
 - Several reservations can be active at once for different plates, but a second one for a plate
   that already overlaps is refused (`Result: 24`).
 - A reservation is addressed by its `ReservationID`, and a change is a **signed number of

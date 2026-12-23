@@ -99,6 +99,7 @@ def _describe(
     """
     plate = reservation.license_plate if reservation is not None else None
     return {
+        "config_entry_id": coordinator.config_entry.entry_id,
         "reservation_id": reservation.reservation_id if reservation else None,
         "license_plate": plate.value if plate else None,
         "start": _local_iso(reservation.valid_from) if reservation else None,

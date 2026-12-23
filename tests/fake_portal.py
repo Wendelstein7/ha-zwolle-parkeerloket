@@ -94,6 +94,9 @@ class FakePortal:
         # Set to a response factory to apply an update, yet answer it with this.
         self.update_answer_override: Callable[[], web.Response] | None = None
 
+        # How a write answers an expired session.
+        self.stale_status = 500
+
         self.login_calls = 0
         self.getbase_calls = 0
         self.received_paths: list[str] = []
@@ -282,7 +285,9 @@ class FakePortal:
         self.received_xsrf.append(request.headers.get("X-XSRF-TOKEN"))
 
         if not self._session_is_valid(request):
-            return web.Response(status=500, content_type="text/html", text=HTML_ERROR)
+            return web.Response(
+                status=self.stale_status, content_type="text/html", text=HTML_ERROR
+            )
 
         body = await request.json()
         self.received_writes.append((str(request.path), body))

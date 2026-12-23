@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   portal books its default first and is then asked to change it; if only that second step
   fails, the error says that the car is booked.
 - A "Session end" sensor, with the end time of the car the licence plate sensor names.
-- The actions can return the booking (id, plate, start and end) and the remaining balance.
+- The actions can return the booking (account, id, plate, start and end) and the remaining
+  balance.
 - The Pincode can be changed from the integration's menu, with **Reconfigure**.
 
 ### Changed
@@ -24,8 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A change the portal may already have applied is never sent again. A gateway error could
-  extend a session, and charge for it, twice.
+- A change the portal may already have applied is never sent again, and every action reads the
+  account before it changes anything. A gateway error or a timeout could extend a session, and
+  charge for it, twice.
 - An action the portal did not confirm in time is reported as such, instead of as "not
   applied", and the account is read again right away.
 - A licence plate you typed is no longer replaced when another car leaves.
